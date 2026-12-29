@@ -20,11 +20,12 @@ const GIVE_UP_AFTER_DAYS = 3;
 class BrokenMail extends Error {}
 
 /**
- * Imports REWE eBons from the shared inbox without letting it fill up:
+ * Imports REWE eBons from the shared inbox without letting it fill up. The junk folder is read the
+ * same way, because spam filters can misjudge redirected eBons:
  * - mails that are not eBons (e.g. forwarded login codes) are deleted silently
  * - handled mails are deleted (outcome in inbound_mails)
  * - broken mails move to FAILED right away
- * - transient errors leave the mail in INBOX for the next poll, until GIVE_UP_AFTER_DAYS
+ * - transient errors leave the mail where it is for the next poll, until GIVE_UP_AFTER_DAYS
  * - FAILED is purged after FAILED_RETENTION_DAYS
  */
 export async function pollMailbox() {
@@ -38,16 +39,19 @@ export async function pollMailbox() {
 	});
 	await imap.connect();
 	try {
-		if (!(await imap.list()).some((box) => box.path === FAILED)) await imap.mailboxCreate(FAILED);
-		await drainInbox(imap);
+		const boxes = await imap.list();
+		if (!boxes.some((box) => box.path === FAILED)) await imap.mailboxCreate(FAILED);
+		await drain(imap, 'INBOX');
+		const junk = boxes.find((box) => box.specialUse === '\\Junk');
+		if (junk) await drain(imap, junk.path);
 		await purgeFailed(imap);
 	} finally {
 		await imap.logout();
 	}
 }
 
-async function drainInbox(imap: ImapFlow) {
-	const lock = await imap.getMailboxLock('INBOX');
+async function drain(imap: ImapFlow, path: string) {
+	const lock = await imap.getMailboxLock(path);
 	try {
 		// All mails, not just unseen ones: someone may have opened one in a mail client.
 		const uids = (await imap.search({ all: true }, { uid: true })) || [];
